@@ -124,7 +124,7 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		initializer:   initializer,
 		usageSnapshot: usageSnapshot,
 		baselineUsage: baselineUsage,
-		rateLimits:    newRateLimitTracker(opts.OnRateLimits),
+		rateLimits:    newRateLimitTrackerWithMeta(opts.OnRateLimits, "claude-stream", providerPoolID("claude", "", b.cfg.Env)),
 		controlErrors: make(chan error, 1),
 		resultCh:      make(chan struct{}),
 		usage:         make(map[string]TokenUsage),

@@ -2382,6 +2382,18 @@ const RuntimeRateLimitWindowSchema = z.object({
   status: RuntimeRateLimitStatusSchema.default(""),
 }).loose();
 
+const RuntimeRateLimitAvailabilitySchema = z
+  .enum(["available", "unavailable", ""])
+  .catch("");
+
+const RuntimeRateLimitSharedScopeSchema = z.object({
+  pool_id: z.string().optional().catch(undefined),
+  label: z.string().default("").catch(""),
+  runtime_ids: z.array(z.string()).default([]).catch([]),
+  agent_ids: z.array(z.string()).default([]).catch([]),
+  agent_names: z.array(z.string()).default([]).catch([]),
+}).loose();
+
 const RuntimeRateLimitsSchema = z.object({
   plan_type: z.string().default("").catch(""),
   status: RuntimeRateLimitStatusSchema.default(""),
@@ -2404,11 +2416,17 @@ const RuntimeRateLimitsSchema = z.object({
     .loose()
     .optional()
     .catch(undefined),
+  availability: RuntimeRateLimitAvailabilitySchema.optional().catch(undefined),
+  unavailable_reason: z.string().optional().catch(undefined),
+  source: z.string().optional().catch(undefined),
+  pool_id: z.string().optional().catch(undefined),
+  shared_scope: RuntimeRateLimitSharedScopeSchema.optional().catch(undefined),
   observed_at: z.string(),
 }).loose();
 
 export const RuntimeRateLimitsResponseSchema = z.object({
   rate_limits: RuntimeRateLimitsSchema.nullable().catch(null),
+  shared_scope: RuntimeRateLimitSharedScopeSchema.optional().catch(undefined),
 }).loose();
 
 export const RuntimeUpdateSchema = z.object({

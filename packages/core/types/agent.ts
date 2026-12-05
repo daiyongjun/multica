@@ -1089,16 +1089,32 @@ export interface RuntimeRateLimitWindow {
   status: RuntimeRateLimitStatus;
 }
 
+export type RuntimeRateLimitAvailability = "available" | "unavailable" | "";
+
+export interface RuntimeRateLimitSharedScope {
+  pool_id?: string;
+  label: string;
+  runtime_ids: string[];
+  agent_ids: string[];
+  agent_names: string[];
+}
+
 export interface RuntimeRateLimits {
   plan_type: string;
   status: RuntimeRateLimitStatus;
   windows: RuntimeRateLimitWindow[];
   credits?: { has_credits: boolean; unlimited: boolean; balance: string };
+  availability?: RuntimeRateLimitAvailability;
+  unavailable_reason?: string;
+  source?: string;
+  pool_id?: string;
+  shared_scope?: RuntimeRateLimitSharedScope;
   observed_at: string;
 }
 
 export interface RuntimeRateLimitsResponse {
   rate_limits: RuntimeRateLimits | null;
+  shared_scope?: RuntimeRateLimitSharedScope;
 }
 
 // One (agent, provider, model) row of the "Cost by agent" tab on the runtime
