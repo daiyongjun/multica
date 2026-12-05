@@ -8,10 +8,9 @@ import (
 	"time"
 )
 
-// RateLimitSnapshot is the subscription rate-limit state an agent CLI last
-// reported for the account it runs under: how much of each limit window is
-// used and when it resets. Backends observe it passively from the events the
-// CLI already emits while a task runs; nothing here calls the provider.
+// RateLimitSnapshot is the subscription rate-limit state a provider runtime
+// last observed for the account it runs under: how much of each limit window
+// is used, when it resets, and whether the quota endpoint was available.
 type RateLimitSnapshot struct {
 	// PlanType is the provider's plan identifier when it reports one (Codex:
 	// "plus", "pro", ...). Empty when unknown.
@@ -21,7 +20,22 @@ type RateLimitSnapshot struct {
 	Status  string            `json:"status,omitempty"`
 	Windows []RateLimitWindow `json:"windows"`
 	Credits *RateLimitCredits `json:"credits,omitempty"`
-	// ObservedAt is when the backend last merged an update into the snapshot.
+	// Availability records whether real quota windows were retrieved
+	// ("available") or the provider's quota endpoint/credentials were
+	// unavailable ("unavailable"). Empty preserves legacy snapshots.
+	Availability string `json:"availability,omitempty"`
+	// UnavailableReason is a sanitized machine-readable reason when
+	// Availability == "unavailable" (e.g. "cli_not_logged_in",
+	// "provider_quota_api_unavailable"). Never contains secrets or PII.
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
+	// Source names the collector strategy used (e.g. "codex-cli",
+	// "claude-oauth", "claude-stream", "antigravity-local").
+	Source string `json:"source,omitempty"`
+	// PoolID is a privacy-preserving hashed identifier for the underlying
+	// provider account / quota pool (e.g. "codex:a1b2c3d4e5f6"). Runtimes
+	// reporting the same PoolID share one subscription quota bucket.
+	PoolID string `json:"pool_id,omitempty"`
+	// ObservedAt is when the backend last merged or probed the snapshot.
 	ObservedAt time.Time `json:"observed_at"`
 }
 
@@ -62,6 +76,12 @@ const (
 	RateLimitStatusRejected = "rejected"
 )
 
+// Rate-limit snapshot availability states.
+const (
+	RateLimitAvailabilityAvailable   = "available"
+	RateLimitAvailabilityUnavailable = "unavailable"
+)
+
 const (
 	sessionWindowMinutes = 5 * 60
 	weeklyWindowMinutes  = 7 * 24 * 60
@@ -83,6 +103,8 @@ type rateLimitTracker struct {
 	mu       sync.Mutex
 	emit     func(RateLimitSnapshot)
 	now      func() time.Time
+	source   string
+	poolID   string
 	planType string
 	status   string
 	credits  *RateLimitCredits
@@ -94,6 +116,16 @@ func newRateLimitTracker(emit func(RateLimitSnapshot)) *rateLimitTracker {
 		return nil
 	}
 	return &rateLimitTracker{emit: emit, now: time.Now, windows: map[string]RateLimitWindow{}}
+}
+
+func newRateLimitTrackerWithMeta(emit func(RateLimitSnapshot), source, poolID string) *rateLimitTracker {
+	tr := newRateLimitTracker(emit)
+	if tr == nil {
+		return nil
+	}
+	tr.source = source
+	tr.poolID = poolID
+	return tr
 }
 
 // rateLimitUpdate is one event's worth of new information. Zero values mean
@@ -127,10 +159,13 @@ func (t *rateLimitTracker) apply(u rateLimitUpdate) {
 		t.windows[w.Kind] = w
 	}
 	snap := RateLimitSnapshot{
-		PlanType:   t.planType,
-		Status:     t.status,
-		Windows:    make([]RateLimitWindow, 0, len(t.windows)),
-		ObservedAt: t.now().UTC(),
+		PlanType:     t.planType,
+		Status:       t.status,
+		Windows:      make([]RateLimitWindow, 0, len(t.windows)),
+		Availability: RateLimitAvailabilityAvailable,
+		Source:       t.source,
+		PoolID:       t.poolID,
+		ObservedAt:   t.now().UTC(),
 	}
 	if t.credits != nil {
 		credits := *t.credits

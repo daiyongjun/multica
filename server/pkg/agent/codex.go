@@ -1225,7 +1225,7 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		cfg:                      b.cfg,
 		acceptNotification:       turnNotificationGate.accept,
 		guardianRateLimitCircuit: &codexGuardianRateLimitCircuit{},
-		rateLimits:               newRateLimitTracker(opts.OnRateLimits),
+		rateLimits:               newRateLimitTrackerWithMeta(opts.OnRateLimits, "codex-cli", CodexPoolID("", b.cfg.Env)),
 		// A reused thread keeps its cumulative usage total so this turn's
 		// usage is the delta since the previous turn.
 		preserveUsageBaseline: warmHit,

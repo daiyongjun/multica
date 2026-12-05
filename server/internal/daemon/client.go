@@ -769,6 +769,16 @@ func (c *Client) ReportTaskRateLimits(ctx context.Context, taskID string, snapsh
 	}, nil)
 }
 
+// ReportRuntimeRateLimits posts a runtime-level provider rate-limit snapshot
+// collected proactively by the daemon (independent of whether a task is
+// currently running), preserving both real quota windows and explicit
+// unavailable states.
+func (c *Client) ReportRuntimeRateLimits(ctx context.Context, runtimeID string, snapshot agent.RateLimitSnapshot) error {
+	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/runtimes/%s/rate-limits", runtimeID), map[string]any{
+		"rate_limits": snapshot,
+	}, nil)
+}
+
 // EnvironmentCommand is a stop, restart, start or log read a member asked
 // for from the issue sidebar.
 type EnvironmentCommand struct {

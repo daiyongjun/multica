@@ -1317,6 +1317,16 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 	if err := s.guardRunProjectAccess(ctx, issue, agent, attr.UserID, attr.AccountableUserID); err != nil {
 		return db.AgentTaskQueue{}, err
 	}
+	if !fireAt.Valid {
+		var redirected bool
+		issue, agent, handoffNote, redirected, err = s.preflightIssueDispatchQuota(ctx, issue, agent, handoffNote, attr.UserID, attr.AccountableUserID)
+		if err != nil {
+			return db.AgentTaskQueue{}, err
+		}
+		if redirected {
+			forceFreshSession = true
+		}
+	}
 	originatorUserID := attr.UserID
 	runtimeMCPOverlay := s.buildRuntimeMCPOverlay(ctx, originatorUserID, agent)
 	attrSource, attrDelegatedFrom, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
@@ -5642,6 +5652,18 @@ func (s *TaskService) FailTaskWithTransition(ctx context.Context, taskID pgtype.
 		}
 	}
 
+	// When a task fails due to an explicit provider rate limit or quota
+	// exhaustion, immediately fail over to another eligible online agent
+	// outside the restricted quota pool. Runs only after FailAgentTask has
+	// flipped the failed row to terminal so the same issue cannot execute
+	// concurrently on two agents.
+	var failoverTask *db.AgentTaskQueue
+	var failoverBlocked bool
+	if retried == nil {
+		failoverTask, failoverBlocked = s.tryQuotaFailoverAfterFailure(ctx, task, failureReason, errMsg)
+	}
+	continuedBySuccessor := retried != nil || failoverTask != nil
+
 	// A delegated task that has reached a terminal failure must hand control
 	// back to the task that delegated it. This runs only after the existing
 	// retry decision: retryable failures keep their current policy and remain
@@ -5649,7 +5671,7 @@ func (s *TaskService) FailTaskWithTransition(ctx context.Context, taskID pgtype.
 	// platform-authored comment on the source task's issue, routed explicitly to
 	// that task's agent; recoverDelegatedTaskFailure coalesces it with an
 	// existing coordinator run and deduplicates by the failed task id.
-	if retried == nil && failureReason != taskfailure.ReasonProcessCleanupUnconfirmed.String() && failureReason != taskfailure.ReasonProcessCleanupBlocked.String() {
+	if !continuedBySuccessor && failureReason != taskfailure.ReasonProcessCleanupUnconfirmed.String() && failureReason != taskfailure.ReasonProcessCleanupBlocked.String() {
 		_, recoveryErr := s.recoverDelegatedTaskFailure(ctx, task)
 		if recoveryErr != nil {
 			slog.Warn("delegated task failure recovery failed",
@@ -5660,21 +5682,20 @@ func (s *TaskService) FailTaskWithTransition(ctx context.Context, taskID pgtype.
 		}
 	}
 
-	// Skip the per-failure system comment when we'll immediately retry —
-	// the new task will surface its own status to the user, and we don't
-	// want to spam the issue with "task timed out" messages on every
-	// daemon hiccup. Delegated failures keep this existing failed-issue comment
+	// Skip the per-failure system comment when we'll immediately retry or fail
+	// over — the successor/blocking report already surfaces clear status to
+	// the user. Delegated failures keep this existing failed-issue comment
 	// in addition to the coordinator recovery signal, preserving visibility on
 	// both sides of a cross-issue handoff.
-	if errMsg != "" && task.IssueID.Valid && retried == nil {
+	if errMsg != "" && task.IssueID.Valid && !continuedBySuccessor && !failoverBlocked {
 		s.createAgentComment(ctx, task.IssueID, task.AgentID, redact.Text(errMsg), "system", task.TriggerCommentID, task.ID)
 	}
 
 	// Quick-create tasks: push a failure inbox notification to the
 	// requester so they can either retry or fall back to the advanced form
-	// without losing their original prompt. Skipped when an auto-retry is
-	// pending — the new attempt will write its own outcome.
-	if retried == nil {
+	// without losing their original prompt. Skipped when an auto-retry or
+	// failover is pending — the new attempt will write its own outcome.
+	if !continuedBySuccessor {
 		if qc, ok := s.parseQuickCreateContext(task); ok {
 			attached, attachedErr := s.sourceContextAttachedByTask(ctx, task, qc)
 			switch {
@@ -5697,9 +5718,9 @@ func (s *TaskService) FailTaskWithTransition(ctx context.Context, taskID pgtype.
 	s.ReconcileAgentStatus(ctx, task.AgentID)
 
 	// Broadcast. Channel subscribers need the same redacted failure text that
-	// was persisted in the chat transcript. A retry-pending attempt stays silent
-	// because its child reports the eventual terminal outcome.
-	s.broadcastTaskFailedEvent(ctx, task, errMsg, failureReason, retried != nil)
+	// was persisted in the chat transcript. A retry-pending or failed-over
+	// attempt stays silent because its successor reports the eventual outcome.
+	s.broadcastTaskFailedEvent(ctx, task, errMsg, failureReason, continuedBySuccessor)
 
 	return &task, true, nil
 }
